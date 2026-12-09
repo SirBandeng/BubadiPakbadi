@@ -10,17 +10,25 @@ namespace HorrorSchool.Puzzle
     {
         [Header("Rak Buku Target")]
         [SerializeField] private Transform slidingBookcase;
-        [SerializeField] private Vector3 solvedPositionOffset = new Vector3(2.5f, 0f, 0f);
-        [SerializeField] private float slideSpeed = 1.5f;
+        [Tooltip("Gunakan X negatif (misal -1.8) agar rak bergeser ke kiri menjauhi MainHall")]
+        [SerializeField] private Vector3 solvedPositionOffset = new Vector3(-1.8f, 0f, 0f);
+        [SerializeField] private float slideDuration = 1.5f;
+        [SerializeField] private bool disableColliderWhenOpened = true;
 
         [Header("Susunan Simbol di Scene")]
-        [SerializeField] private List<InteractiveSymbolObject> symbolsInOrder; 
+        [SerializeField] private List<InteractiveSymbolObject> symbolsInOrder;
         // Wajib dimasukkan secara urut di Inspector: Index 0=JAM, 1=LILIN, 2=BULAN, 3=KUNCI
 
         private readonly List<string> inputSequence = new List<string>();
-        private Vector3 originalPosition;
-        private Vector3 targetPosition;
+        private Vector3 originalLocalPosition;
+        private Vector3 targetLocalPosition;
         private bool isMoving = false;
+        private bool positionsInitialized = false;
+
+        private void Awake()
+        {
+            InitializeBookcasePositions();
+        }
 
         private void OnEnable()
         {
@@ -34,12 +42,18 @@ namespace HorrorSchool.Puzzle
 
         protected override void Start()
         {
+            // Pastikan posisi awal & target sudah terhitung SEBELUM base.Start() memanggil OnAlreadySolved()
+            InitializeBookcasePositions();
             base.Start();
-            if (slidingBookcase != null)
-            {
-                originalPosition = slidingBookcase.position;
-                targetPosition = originalPosition + solvedPositionOffset;
-            }
+        }
+
+        private void InitializeBookcasePositions()
+        {
+            if (positionsInitialized || slidingBookcase == null) return;
+
+            originalLocalPosition = slidingBookcase.localPosition;
+            targetLocalPosition = originalLocalPosition + solvedPositionOffset;
+            positionsInitialized = true;
         }
 
         private void HandleSymbolPress(string symbolID, bool isActive)
@@ -111,27 +125,46 @@ namespace HorrorSchool.Puzzle
 
         protected override void OnAlreadySolved()
         {
+            InitializeBookcasePositions();
             if (slidingBookcase != null)
             {
-                slidingBookcase.position = targetPosition; // Langsung terbuka
+                slidingBookcase.localPosition = targetLocalPosition;
+                DisableBookcaseCollider();
             }
         }
 
         private IEnumerator SlideBookcaseRoutine()
         {
-            isMoving = true;
-            float elapsed = 0f;
-            Vector3 startPos = slidingBookcase.position;
+            InitializeBookcasePositions();
+            if (slidingBookcase == null) yield break;
 
-            while (elapsed < 2f)
+            isMoving = true;
+            DisableBookcaseCollider();
+
+            float elapsed = 0f;
+            float duration = Mathf.Max(0.1f, slideDuration);
+            Vector3 startPos = slidingBookcase.localPosition;
+
+            while (elapsed < duration)
             {
                 elapsed += Time.deltaTime;
-                slidingBookcase.position = Vector3.Lerp(startPos, targetPosition, (elapsed / 2f) * slideSpeed);
+                float t = Mathf.SmoothStep(0f, 1f, Mathf.Clamp01(elapsed / duration));
+                slidingBookcase.localPosition = Vector3.Lerp(startPos, targetLocalPosition, t);
                 yield return null;
             }
 
-            slidingBookcase.position = targetPosition;
+            slidingBookcase.localPosition = targetLocalPosition;
             isMoving = false;
+        }
+
+        private void DisableBookcaseCollider()
+        {
+            if (!disableColliderWhenOpened || slidingBookcase == null) return;
+
+            if (slidingBookcase.TryGetComponent<Collider2D>(out var col))
+            {
+                col.enabled = false;
+            }
         }
     }
 }

@@ -1,147 +1,128 @@
-using System.Collections.Generic;
 using UnityEngine;
 using UnityEngine.InputSystem;
 using HorrorSchool.Core;
+using HorrorSchool.Events;
 using HorrorSchool.Interaction;
 using HorrorSchool.UI;
 
 namespace HorrorSchool.Player
 {
     [RequireComponent(typeof(Rigidbody2D))]
-    public class PlayerController : MonoBehaviour
+    public class PlayerController : MonoBehaviour, IHazardReceiver
     {
         [Header("Movement Settings")]
-        [SerializeField] private float moveSpeed = 4.5f;
+        [SerializeField] private float moveSpeed = 5f;
+
+        [Header("Visual & Animation")]
+        [SerializeField] private Animator animator;
         [SerializeField] private SpriteRenderer spriteRenderer;
 
-        [Header("Input Action Asset")]
-        [SerializeField] private InputActionAsset inputActions;
-
         private Rigidbody2D rb;
-        private InputAction moveAction;
-        private InputAction interactAction;
         private Vector2 moveInput;
         private bool canMove = true;
+        private bool isAlive = true;
+        private IInteractable currentInteractable;
 
-        private readonly List<IInteractable> nearbyInteractables = new List<IInteractable>();
-        private IInteractable currentFocusedInteractable;
+        private static readonly int SpeedHash = Animator.StringToHash("Speed");
+
+        public bool IsAlive => isAlive;
 
         private void Awake()
         {
             rb = GetComponent<Rigidbody2D>();
-            if (spriteRenderer == null) spriteRenderer = GetComponentInChildren<SpriteRenderer>();
-
-            var playerMap = inputActions.FindActionMap("Player", true);
-            moveAction = playerMap.FindAction("Move", true);
-            interactAction = playerMap.FindAction("Interact", true);
+            if (animator == null) animator = GetComponent<Animator>();
+            if (spriteRenderer == null) spriteRenderer = GetComponent<SpriteRenderer>();
         }
 
-        private void OnEnable()
+        private void FixedUpdate()
         {
-            moveAction.Enable();
-            interactAction.Enable();
-            interactAction.performed += OnInteractPerformed;
+            if (!canMove || !isAlive)
+            {
+                rb.linearVelocity = new Vector2(0f, rb.linearVelocity.y);
+                UpdateAnimation(0f);
+                return;
+            }
+
+            rb.linearVelocity = new Vector2(moveInput.x * moveSpeed, rb.linearVelocity.y);
+            UpdateAnimation(moveInput.x);
         }
 
-        private void OnDisable()
+        private void UpdateAnimation(float horizontalInput)
         {
-            interactAction.performed -= OnInteractPerformed;
-            moveAction.Disable();
-            interactAction.Disable();
+            float absSpeed = Mathf.Abs(horizontalInput);
+
+            if (animator != null)
+            {
+                animator.SetFloat(SpeedHash, absSpeed);
+            }
+
+            if (spriteRenderer != null && absSpeed > 0.01f)
+            {
+                spriteRenderer.flipX = horizontalInput < 0f;
+            }
         }
 
-        private void Update()
+        public void OnMove(InputValue value)
         {
-            if (!canMove)
+            if (!canMove || !isAlive)
             {
                 moveInput = Vector2.zero;
                 return;
             }
 
-            moveInput = moveAction.ReadValue<Vector2>();
-            HandleFlip();
-            UpdateClosestInteractable();
+            moveInput = value.Get<Vector2>();
         }
 
-        private void FixedUpdate()
+        public void OnInteract(InputValue value)
         {
-            rb.linearVelocity = new Vector2(moveInput.x * moveSpeed, rb.linearVelocity.y);
+            if (!value.isPressed || !isAlive) return;
+            TryInteract();
         }
 
-        private void HandleFlip()
+        public void OnMovePerformed(InputAction.CallbackContext context)
         {
-            if (spriteRenderer == null) return;
-
-            if (moveInput.x > 0.05f)
-                spriteRenderer.flipX = false;
-            else if (moveInput.x < -0.05f)
-                spriteRenderer.flipX = true;
-        }
-
-        private void UpdateClosestInteractable()
-        {
-            IInteractable closest = null;
-            float minDistance = float.MaxValue;
-
-            for (int i = nearbyInteractables.Count - 1; i >= 0; i--)
+            if (!canMove || !isAlive)
             {
-                var item = nearbyInteractables[i];
-                if (item == null || !item.CanInteract) continue;
-
-                MonoBehaviour mb = item as MonoBehaviour;
-                if (mb == null) continue;
-
-                float dist = Vector2.Distance(transform.position, mb.transform.position);
-                if (dist < minDistance)
-                {
-                    minDistance = dist;
-                    closest = item;
-                }
+                moveInput = Vector2.zero;
+                return;
             }
 
-            if (closest != currentFocusedInteractable)
-            {
-                currentFocusedInteractable?.ShowPrompt(false);
-                currentFocusedInteractable = closest;
-                currentFocusedInteractable?.ShowPrompt(true);
-            }
+            moveInput = context.ReadValue<Vector2>();
         }
 
-        private void OnInteractPerformed(InputAction.CallbackContext context)
+        public void OnInteractPerformed(InputAction.CallbackContext context)
         {
-            if (!canMove || currentFocusedInteractable == null) return;
+            if (!context.performed || !isAlive) return;
+            TryInteract();
+        }
 
-            // Cegah interaksi ulang pada frame yang sama saat dialog baru ditutup
+        private void TryInteract()
+        {
             if (DialogueManager.Instance != null &&
                 (DialogueManager.Instance.IsDialogueActive || DialogueManager.Instance.WasClosedThisFrame))
             {
                 return;
             }
 
-            currentFocusedInteractable.Interact(this);
-        }
-
-        private void OnTriggerEnter2D(Collider2D other)
-        {
-            if (other.TryGetComponent<IInteractable>(out var interactable))
+            if (InventoryUI.Instance != null && InventoryUI.Instance.IsOpen)
             {
-                if (!nearbyInteractables.Contains(interactable))
-                {
-                    nearbyInteractables.Add(interactable);
-                }
+                return;
+            }
+
+            if (currentInteractable != null && currentInteractable.CanInteract)
+            {
+                currentInteractable.Interact(this);
             }
         }
 
-        private void OnTriggerExit2D(Collider2D other)
+        public void SetMovementEnabled(bool enabled)
         {
-            if (other.TryGetComponent<IInteractable>(out var interactable))
+            canMove = enabled;
+            if (!enabled)
             {
-                interactable.ShowPrompt(false);
-                nearbyInteractables.Remove(interactable);
-                if (currentFocusedInteractable == interactable)
-                {
-                    currentFocusedInteractable = null;
-                }
+                moveInput = Vector2.zero;
+                if (rb != null) rb.linearVelocity = Vector2.zero;
+                UpdateAnimation(0f);
             }
         }
 
@@ -150,12 +131,42 @@ namespace HorrorSchool.Player
             return GameStateManager.Instance != null && GameStateManager.Instance.HasItem(itemID);
         }
 
-        public void SetMovementEnabled(bool enabled)
+        public void OnCaughtByGhost(string ghostName)
         {
-            canMove = enabled;
-            if (!enabled && rb != null)
+            if (!isAlive) return;
+            isAlive = false;
+
+            ArchiveClimaxTrigger.SetChaseActive(false);
+            SetMovementEnabled(false);
+
+            GameOverUI ui = GameOverUI.Instance != null
+                ? GameOverUI.Instance
+                : FindFirstObjectByType<GameOverUI>(FindObjectsInactive.Include);
+
+            if (ui != null)
             {
-                rb.linearVelocity = Vector2.zero;
+                ui.gameObject.SetActive(true);
+                ui.ShowGameOver($"Kamu tertangkap oleh {ghostName}!");
+            }
+            else
+            {
+                Debug.LogWarning("GameOverUI belum dipasang di scene ini!");
+            }
+        }
+
+        private void OnTriggerEnter2D(Collider2D other)
+        {
+            if (other.TryGetComponent<IInteractable>(out var interactable))
+            {
+                currentInteractable = interactable;
+            }
+        }
+
+        private void OnTriggerExit2D(Collider2D other)
+        {
+            if (other.TryGetComponent<IInteractable>(out var interactable) && currentInteractable == interactable)
+            {
+                currentInteractable = null;
             }
         }
     }
